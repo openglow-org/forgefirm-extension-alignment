@@ -9,7 +9,8 @@ kept out, then moves the head by the offset; Done moves it back to the spot and 
 the sender back in; the head's distance from the spot is kept exact through a move
 that stops short, so Done always ends on the spot; the page's silence ends the tool,
 but a freeze does not count as silence; the operator's release ends it; a service
-that restarts in the middle of a use finishes it, unless the use is old; and the
+that restarts in the middle of a use finishes it, unless the use is old, was in
+another boot, or the machine is no longer homed; and the
 calibration saves the head's move as the new offset. The head moves only on a homed
 machine, and the calibration mark is traced without the laser before it burns, so a
 mark past the edge of the work area is refused with nothing run and the head on the
@@ -245,7 +246,9 @@ def main():
     call(tool, "POST", "/on")
     drain(tool)
     m.outs.clear()
-    again = run.Tool(m, d, clock=c, wall=lambda: wall[0] + 5, sleep=c.sleep)
+    c.t += 5
+    wall[0] += 5                        # the same boot: both clocks moved 5 s
+    again = run.Tool(m, d, clock=c, wall=lambda: wall[0], sleep=c.sleep)
     again.resume()
     check(again.state == "off" and (m.x, m.y) == (100.0, 50.0) and m.outs == [True, False]
           and not os.path.exists(os.path.join(d, "tool.json")) and "left in use" in again.message,
@@ -256,10 +259,43 @@ def main():
     drain(fresh)
     check(os.path.exists(os.path.join(d, "tool.json")), "a use written down")
     m.jogs.clear()
-    old = run.Tool(m, d, clock=c, wall=lambda: wall[0] + run.RESUME_S + 60, sleep=c.sleep)
+    c.t += run.RESUME_S + 60
+    wall[0] += run.RESUME_S + 60
+    old = run.Tool(m, d, clock=c, wall=lambda: wall[0], sleep=c.sleep)
     old.resume()
     check(not m.jogs and not os.path.exists(os.path.join(d, "tool.json")) and "not moved back" in old.message,
           "an old use is not resumed: nothing moves, and the page is told: %s" % old.message)
+    # Another boot: the monotonic clock started again, and this boot has run 40 s longer than the use was into the
+    # last one, while the wall clock, restored at boot, says 10 s passed. The clocks disagree: nothing moves.
+    def in_use():
+        m.x, m.y = 100.0, 50.0
+        t = run.Tool(m, d, clock=c, wall=lambda: wall[0], sleep=c.sleep)
+        t.offset_now()
+        call(t, "POST", "/on")
+        drain(t)
+        check(t.state == "on" and os.path.exists(os.path.join(d, "tool.json")), "in use, and written down")
+        m.jogs.clear()
+        m.outs.clear()
+
+    in_use()
+    c.t += 40
+    wall[0] += 10
+    reboot = run.Tool(m, d, clock=c, wall=lambda: wall[0], sleep=c.sleep)
+    reboot.resume()
+    check(not m.jogs and not os.path.exists(os.path.join(d, "tool.json")) and "not moved back" in reboot.message
+          and m.outs == [False], "a use from another boot is not resumed: nothing moves, and the sender is let back "
+          "in: %s %s" % (reboot.message, m.outs))
+    # The same boot, a few seconds on, on a machine no longer homed (a controller restart): nothing moves.
+    in_use()
+    m.homed_axes = 4
+    c.t += 5
+    wall[0] += 5
+    unhomed = run.Tool(m, d, clock=c, wall=lambda: wall[0], sleep=c.sleep)
+    unhomed.resume()
+    check(not m.jogs and not os.path.exists(os.path.join(d, "tool.json")) and "not homed" in unhomed.error
+          and m.outs == [False], "a use on a machine that is not homed is not resumed: nothing moves, and the sender "
+          "is let back in: %s %s" % (unhomed.error, m.outs))
+    m.homed_axes = 7
     shutil.rmtree(d)
 
     print("calibration")

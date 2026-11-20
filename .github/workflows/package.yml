@@ -6,9 +6,10 @@
 # push and pull request: the service's and the page's tests (make test), then the package
 # staged as it ships (make stage), linted as the machine judges it, and
 # packed. On main, a manifest version with no
-# release yet is signed with EXTENSION_SIGNING_KEY, the extension-signing
-# environment's secret, and published as release v<version> with its catalog
-# record.
+# release yet is staged by a job that holds no secret, then signed with
+# EXTENSION_SIGNING_KEY, the extension-signing environment's secret, by a job
+# that runs none of this repository's commands, and published as release
+# v<version> with its catalog record.
 
 name: package
 
@@ -18,12 +19,14 @@ on:
   pull_request:
 
 permissions:
-  contents: write
+  contents: write    # the release
 
 jobs:
   package:
-    uses: openglow-org/forgeext/.github/workflows/package.yml@main
+    # forgeext pinned to one commit, the workflow and its kit alike: the signing job runs only code chosen here.
+    # Move both together.
+    uses: openglow-org/forgeext/.github/workflows/package.yml@12bd0faf870100f4fadeb7d8e1934af546c56563
     with:
-      forgeext-ref: ${{ github.repository_owner == 'openglow-org' && (github.ref_name == 'next' || github.base_ref == 'next') && 'next' || 'main' }}
+      forgeext-ref: 12bd0faf870100f4fadeb7d8e1934af546c56563
       test: make test
     secrets: inherit

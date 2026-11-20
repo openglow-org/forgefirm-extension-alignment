@@ -23,7 +23,9 @@ there: every call it makes counts. With no word from it for BEAT_S - the
 browser closed, crashed, or went to another tab - the service ends the
 tool itself: the head moves back, and the sender is let back in. The same
 happens when the operator lets the sender back in from the panel, and a
-service that restarts in the middle of a use finishes it. A time the
+service that restarts in the middle of a use finishes it, when the use was
+in the same boot less than two minutes before and the machine is idle and
+homed (otherwise it moves nothing and says so). A time the
 service was frozen (a job armed) does not count against the page.
 
 The tool moves the head only on a homed machine. A home turns on the
@@ -64,6 +66,7 @@ import time
 BEAT_S = 10.0           # no word from the page for this long ends the tool
 FROZEN_GAP_S = 3.0      # a turn of the loop that took this long was a freeze
 RESUME_S = 120.0        # a use interrupted longer ago than this is not resumed: the machine may have moved on
+SAME_BOOT_S = 2.0       # a record whose wall time and monotonic time moved apart by more than this is another boot's
 MOVE_FEED = 600.0       # mm/min: the tool's own moves, slow enough to watch (10 mm/s)
 POS_TOL = 0.05          # mm: a move that ended this close to its target reached it
 SETTLE_S = 60.0         # the longest a move may take to come to rest
@@ -191,7 +194,7 @@ class Tool:
             return self.forget()
         tmp = self.path + ".new"
         with open(tmp, "w") as f:
-            json.dump({"on": True, "moved": list(self.moved), "wall": self.wall()}, f)
+            json.dump({"on": True, "moved": list(self.moved), "wall": self.wall(), "mono": self.clock()}, f)
         os.replace(tmp, self.path)
 
     def forget(self):
@@ -403,20 +406,46 @@ class Tool:
     # ---- the loop ----------------------------------------------------------------------------
 
     def resume(self):
-        """A use this service did not finish, from before it started."""
+        """A use this service did not finish, from before it started: finished only when it was in this boot,
+        less than RESUME_S ago, and the machine is idle and homed, so the move back stays inside the work area.
+
+        The age is the monotonic clock's, which starts again at every boot. The service cannot read the boot's
+        id (its sandbox has no /proc), so the wall clock is the witness of the boot: within one boot the two
+        clocks move together. Across a reboot the monotonic clock starts again from zero. A wall clock set by the
+        network then moved apart from it by the old boot's uptime plus the time the machine was off. The board
+        keeps no time while it is off, so with no network the wall clock is restored early in the next boot from
+        the time saved at shutdown: the time off is lost, and the two moved apart by the old boot's uptime at the
+        save less the new boot's uptime at the restore. A use is recorded by a running service on a homed
+        machine, far later in its boot than that restore, so either way they moved apart by far more than
+        SAME_BOOT_S."""
         self.offset_now()
         try:
             with open(self.path) as f:
                 doc = json.load(f)
         except (OSError, ValueError):
             return
-        age = self.wall() - num(doc.get("wall"), 0)
         moved = doc.get("moved")
-        if not doc.get("on") or not isinstance(moved, list) or len(moved) != 2 or not 0 <= age <= RESUME_S:
+        mono, wall = doc.get("mono"), doc.get("wall")
+        age = self.clock() - num(mono, float("inf"))
+        same_boot = (num(mono, None) is not None and num(wall, None) is not None
+                     and abs((self.wall() - wall) - age) <= SAME_BOOT_S)
+        why = None
+        if doc.get("on") and isinstance(moved, list) and len(moved) == 2 and same_boot and 0 <= age <= RESUME_S:
+            try:
+                self.idle_or_refuse()
+            except Refused as e:
+                why = str(e)
+        if (not doc.get("on") or not isinstance(moved, list) or len(moved) != 2 or not same_boot
+                or not 0 <= age <= RESUME_S or why):
             self.forget()
             if doc.get("on"):
                 self.message = ("The tool was in use when it stopped, and the head was not moved back: check "
                                 "where the laser is before a job.")
+                self.error = why or ""
+                try:
+                    self.m.sender_out(False)
+                except Exception:
+                    pass
             return
         self.moved = (num(moved[0], 0.0), num(moved[1], 0.0))
         self.state = "stopping"
