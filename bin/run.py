@@ -485,13 +485,17 @@ class Tool:
             return
         if state in ("on", "calibrating") and now - self.last_release_check > RELEASE_POLL_S:
             self.last_release_check = now
+            # The operator's release, or the claim the machine ended itself (out reads false while the tool
+            # keeps the sender out): either way the head goes back and the tool is off.
             try:
-                released = self.m.sender_state().get("released")
+                st = self.m.sender_state()
             except Exception:
-                released = False
-            if released:
+                st = {}
+            if st.get("released") or st.get("out") is False:
+                why = ("You let the Grbl sender back in: the head moved back." if st.get("released")
+                       else "The machine let the Grbl sender back in: the head moved back.")
                 try:
-                    self.home_to_spot("You let the Grbl sender back in: the head moved back.")
+                    self.home_to_spot(why)
                 except Exception as e:
                     self.error = Machine.words(e)
 

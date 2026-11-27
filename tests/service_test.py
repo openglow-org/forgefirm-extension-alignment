@@ -8,7 +8,8 @@ What must hold: the tool starts only on an idle machine and with the Grbl sender
 kept out, then moves the head by the offset; Done moves it back to the spot and lets
 the sender back in; the head's distance from the spot is kept exact through a move
 that stops short, so Done always ends on the spot; the page's silence ends the tool,
-but a freeze does not count as silence; the operator's release ends it; a service
+but a freeze does not count as silence; the operator's release ends it, and so does
+a claim the machine ended itself, but a read of the claim that fails does not; a service
 that restarts in the middle of a use finishes it, unless the use is old, was in
 another boot, or the machine is no longer homed; and the
 calibration saves the head's move as the new offset. The head moves only on a homed
@@ -53,6 +54,7 @@ class FakeMachine:
         self.released = False
         self.kept_out = False
         self.sender_refuse = None       # words the machine answers a claim with
+        self.state_fail = 0             # this many reads of the sender's state fail
         self.short = None               # (fraction) the next jog goes only this part of the way
         self.jog_refuse = None
         self.jogs = []                  # (x, y, feed)
@@ -92,6 +94,9 @@ class FakeMachine:
         return {"out": out, "released": False}
 
     def sender_state(self):
+        if self.state_fail:
+            self.state_fail -= 1
+            raise ApiError(503, "forgectrl did not answer")
         return {"out": self.kept_out, "released": self.released}
 
     def settings(self):
@@ -239,6 +244,24 @@ def main():
     tool.turn()
     check(tool.state == "off" and (m.x, m.y) == (100.0, 50.0) and m.outs[-1] is False and "You let" in tool.message,
           "the head moves back and the claim is ended: %s" % tool.message)
+    shutil.rmtree(d)
+
+    print("the machine ends the claim itself; a read that fails is not that")
+    tool, m, c, d, wall = world()
+    call(tool, "POST", "/on")
+    drain(tool)
+    m.state_fail = 1                    # the read fails once, the claim still kept
+    c.t += run.RELEASE_POLL_S + 0.1
+    tool.last_beat = tool.last_turn = c.t
+    tool.turn()
+    check(m.state_fail == 0 and tool.state == "on" and (m.x, m.y) == (124.6, 50.0) and m.outs[-1] is True,
+          "a sender read that fails ends nothing: %s %s" % (tool.state, (m.x, m.y)))
+    m.kept_out = False                  # out reads false, with no release
+    c.t += run.RELEASE_POLL_S + 0.1
+    tool.last_beat = tool.last_turn = c.t
+    tool.turn()
+    check(tool.state == "off" and (m.x, m.y) == (100.0, 50.0) and m.outs[-1] is False,
+          "out reads false: the head moves back and the tool is off: %s %s" % (tool.state, (m.x, m.y)))
     shutil.rmtree(d)
 
     print("a service that restarts in the middle of a use")
