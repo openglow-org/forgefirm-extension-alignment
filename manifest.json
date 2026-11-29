@@ -2,7 +2,7 @@
   "manifest": 1,
   "id": "org.openglow.alignment",
   "name": "Visual alignment",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "The head camera's video with a crosshair on the spot where the laser will land, and the laser moved onto it when you are done, for a job started from the current position.",
   "author": "OpenGlow",
   "license": "MIT",

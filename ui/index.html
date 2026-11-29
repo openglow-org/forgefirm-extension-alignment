@@ -221,7 +221,8 @@ var ffx = (function () {
    * one corrective jog while calibrating; neither is ever a position. */
   var F_PX = 3590,
     CAM_MM = 49.6,
-    FULL_W = 2592;
+    FULL_W = 2592,
+    BURN_TRIES = 5;               /* sends of the word that a burn ended, at most */
 
   var T = { state: 'off' },       /* the tool, as its service says */
     S = {},                       /* this package's settings */
@@ -231,7 +232,11 @@ var ffx = (function () {
     step = 1,
     mark = null,
     frozen = false,               /* the service's last answer was that it is frozen: a job is armed */
-    burnSent = false,             /* the service was told this burn ended */
+    burnSent = false,             /* the service took the word that this burn ended */
+    burnBusy = false,             /* that word is on its way */
+    burnTries = 0,                /* sends of that word refused */
+    burnNext = 0,                 /* not sent again before this (Date.now()) */
+    polling = false,              /* a GET /state waits for its answer */
     burnTimer = null,             /* following a burn, faster than the service is asked */
     IMP = false,                  /* the panel shows inches */
     ME = '',                      /* this package's id, from ffx.self() */
@@ -303,6 +308,8 @@ var ffx = (function () {
   /* ---- the tool as it stands, asked every second: that asking is also how
    * the service knows this page is still here ---- */
   function poll() {
+    if (polling) return;                      /* one at a time: the next waits for this one's answer */
+    polling = true;
     service('GET', '/state').catch(function (e) {
       var t = words(e);
       if (/frozen/.test(t)) {                 /* a job is armed: the service answers after it */
@@ -310,6 +317,8 @@ var ffx = (function () {
         return;
       }
       say($('busy').hidden ? (inUse() ? 'msg' : 'note') : 'busymsg', t, 'warn');
+    }).then(function () {
+      polling = false;
     });
   }
 
@@ -331,7 +340,11 @@ var ffx = (function () {
       burnTimer = null;
     }
     if (t.state === 'burning') followBurn();
-    else burnSent = false;
+    else {
+      burnSent = false;
+      burnTries = 0;
+      burnNext = 0;
+    }
     if (t.state === 'off') say('note', t.error || t.message, t.error ? 'bad' : 'ok');
     else if (inUse()) say('msg', t.error || t.message, t.error ? 'bad' : 'ok');
     else say('busymsg', t.error, 'bad');
@@ -486,7 +499,10 @@ var ffx = (function () {
   /* The burn is a job, and the service is frozen from the moment the job is
    * armed until it ends, so the page follows it through the machine: the
    * button's wait, then the job's own record. Once the job has ended and the
-   * service answers again, still "burning", it is told, once.
+   * service answers again, still "burning", it is told, until it takes the
+   * word: a refused send (the machine busy with pages' calls, or this page
+   * past its rate) is sent again after 1, 2, 4 and 8 s, and after the fifth
+   * refusal the page stops sending and shows why.
    *
    * The press is asked for only when the job waiting for it is this tool's:
    * the record running in this package's name (job:<id>), the controller
@@ -510,9 +526,20 @@ var ffx = (function () {
           '): do not press it for the mark.'
         : !ended ? 'Burning the mark…'
         : rec.state === 'done' ? 'The mark is burned.' : 'The mark was not burned.';
-      if (!ended || T.state !== 'burning' || frozen || burnSent) return;
-      burnSent = true;
-      ask('/calibrate/burned', { ok: rec.state === 'done', why: rec.state === 'done' ? '' : rec.reason || rec.state });
+      if (!ended || T.state !== 'burning' || frozen || burnSent || burnBusy) return;
+      if (burnTries >= BURN_TRIES || Date.now() < burnNext) return;
+      burnBusy = true;
+      service('POST', '/calibrate/burned', { ok: rec.state === 'done', why: rec.state === 'done' ? '' : rec.reason || rec.state })
+        .then(function () {
+          burnSent = true;
+        }, function (e) {
+          burnTries++;
+          burnNext = Date.now() + 1000 * Math.pow(2, burnTries - 1);
+          say('busymsg', words(e), 'bad');
+        })
+        .then(function () {
+          burnBusy = false;
+        });
     }, function () {});
   }
 
